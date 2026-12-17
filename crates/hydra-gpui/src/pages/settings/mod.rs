@@ -2293,7 +2293,14 @@ impl Render for SettingsPage {
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.))
-                                .children(sidebar_items),
+                                .children(sidebar_items)
+                                .when(crate::in_nos(), |d| d.child(
+                                    button("nos-neo-source", ButtonTheme::Outline)
+                                        .label(SharedString::from("Neo source"))
+                                        .on_click(|_, _, _| crate::services::checkout::open_external(
+                                            "https://github.com/ProjectNexusHQ/hydra-neo/tree/nos-gaming"
+                                        ))
+                                )),
                         )
                         // div.settings__panel (the scroll is its overflow)
                         .child(

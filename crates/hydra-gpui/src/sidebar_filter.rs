@@ -492,7 +492,14 @@ impl Sidebar {
             }
             second = second.child(group);
         }
-        let second_column = show_sources || show_platforms;
+        let mut second_column = show_sources || show_platforms;
+        // NOS opens the filters below its toolbar. Stack long option groups on
+        // narrow windows so both columns remain reachable by keyboard and mouse.
+        if crate::in_nos() && second_column && f32::from(window.viewport_size().width) < 540. {
+            first = first.child(separator()).child(second);
+            second = div();
+            second_column = false;
+        }
         self.filter_nav.entries = nav.entries;
         // right of the trigger, top edges aligned, 8px off, kept 16px inside
         // the window
@@ -503,6 +510,12 @@ impl Sidebar {
         let y = f32::from(anchor.origin.y)
             .min(room - 16.0 - max_h)
             .max(16.0);
+        let (x, y, max_h) = if crate::in_nos() {
+            let y = 48.;
+            ((f32::from(viewport.width) - 492.).max(8.), y, max_h.min((room - y - 8.).max(32.)))
+        } else {
+            (x, y, max_h)
+        };
         // it grows from the trigger's side, at the trigger's middle
         let origin = menu_surface::Origin::new(
             0.0,
@@ -514,6 +527,7 @@ impl Sidebar {
             .left(px(x))
             .top(px(y))
             .max_h(px(max_h))
+            .when(crate::in_nos(), |d| d.max_w(viewport.width - px(16.)))
             .overflow_hidden()
             .flex_row()
             .when(!closing, |d| {

@@ -1,5 +1,7 @@
 //! Project Nexus modification. The NOS workspace owns the native gaming pane.
 //! No socket, arbitrary URL, executable path or shell command crosses this bridge.
+mod gestures;
+
 use std::io::{BufRead, Write};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
@@ -9,6 +11,18 @@ thread_local! {
     static PALETTE: std::cell::Cell<[u32; 6]> = const {
         std::cell::Cell::new([0x0d1014,0x171c23,0xd9dfe5,0x929ca9,0x4b83ff,0x2a3039])
     };
+}
+
+pub fn report_viewport(window: &gpui::Window) {
+    thread_local! {
+        static LAST: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    let size = window.viewport_size();
+    let pixels = |n| (f32::from(n) * window.scale_factor()).round() as u32;
+    let current = (pixels(size.width), pixels(size.height));
+    if LAST.replace(current) != current {
+        let _ = writeln!(std::io::stdout(), "NOS_GAMING_VIEWPORT {} {}", current.0, current.1);
+    }
 }
 
 pub fn token(rgb: u32) -> u32 {
@@ -36,6 +50,30 @@ pub fn host() -> Option<HWND> {
     (owner != 0 && owner == env_number::<u32>("NOS_GAMING_PID")?).then_some(parent)
 }
 
+// SetWindowPos delivers WM_SIZE synchronously. GPUI's resize callback needs
+// its own mutable App borrow, so run both placement and hide in FIFO order
+// on the UI thread after the command's App borrow has ended.
+fn place(child: isize, bounds: Option<[i32; 4]>) {
+    crate::ui_thread::defer(move || {
+        let hwnd = HWND(child as _);
+        let valid = host().is_some_and(|parent| unsafe { GetParent(hwnd) }.ok() == Some(parent));
+        if !valid {
+            crate::ui_thread::invoke(|cx| cx.quit());
+            return;
+        }
+        unsafe {
+            if let Some([x, y, w, h]) = bounds {
+                if SetWindowPos(hwnd, Some(HWND_TOP), x, y, w, h,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED).is_err() {
+                    crate::ui_thread::invoke(|cx| cx.quit());
+                }
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    });
+}
+
 fn command(child: isize, value: serde_json::Value, cx: &mut gpui::App) {
     let hwnd = HWND(child as _);
     let Some(parent) = host() else { cx.quit(); return };
@@ -44,7 +82,7 @@ fn command(child: isize, value: serde_json::Value, cx: &mut gpui::App) {
         let _ = writeln!(std::io::stdout(), "NOS_GAMING_ACK {}", value["kind"].as_str().unwrap_or(""));
     }
     match value["kind"].as_str() {
-        Some("hide") => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+        Some("hide") => place(child, None),
         Some("stats") => {
             let db = crate::app::db();
             std::thread::spawn(move || {
@@ -69,6 +107,25 @@ fn command(child: isize, value: serde_json::Value, cx: &mut gpui::App) {
                 }
             });
         }
+        Some("wheel") => {
+            let Ok([x,y,dx,dy]) = serde_json::from_value::<[i32;4]>(value["motion"].clone()) else { return };
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                || unsafe { GetClientRect(hwnd, &mut rect) }.is_err()
+                || !(0..rect.right).contains(&x) || !(0..rect.bottom).contains(&y)
+                || dx.unsigned_abs() > 4096 || dy.unsigned_abs() > 4096 { return; }
+            gestures::wheel(dx as f32, dy as f32);
+            if dy != 0 { crate::shell::gaming_scroll(x, y, dy as f32, cx); }
+        }
+        Some("tool") => match value["action"].as_str() {
+            Some("search") => crate::shell::gaming_tool("search", cx),
+            Some("filters") => crate::shell::gaming_tool("filters", cx),
+            Some("account") => crate::shell::gaming_tool("account", cx),
+            Some("big-picture") => crate::big_picture::open(cx),
+            Some("back") => crate::shell::send(crate::nav::NavEvent::Back, cx),
+            Some("forward") => crate::shell::send(crate::nav::NavEvent::Forward, cx),
+            _ => {}
+        },
         Some("navigate") => match value["page"].as_str() {
             Some("home") => crate::shell::navigate("/", cx),
             Some("library") => crate::shell::navigate("/library", cx),
@@ -86,8 +143,7 @@ fn command(child: isize, value: serde_json::Value, cx: &mut gpui::App) {
                 PALETTE.set(colors);
                 cx.refresh_windows();
             }
-            if unsafe { SetWindowPos(hwnd, Some(HWND_TOP), x, y, w, h,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED) }.is_err() { cx.quit(); }
+            place(child, Some([x, y, w, h]));
         }
         _ => {}
     }
@@ -108,6 +164,7 @@ pub fn connect(window: &gpui::Window) -> bool {
         let _ = SetParent(hwnd, Some(parent));
         if GetParent(hwnd).ok() != Some(parent) { return false; }
     }
+    gestures::install(hwnd.0);
     std::thread::spawn(move || {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "NOS_GAMING_READY_1");

@@ -271,6 +271,9 @@ impl HomePage {
                         .collect();
                     page.retired.extend(old);
                     page.cards = items.iter().map(CatalogueCard::from_json).collect();
+                    if crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+                        println!("NOS_GAMING_HOME {}", page.cards.len());
+                    }
                     page.loading = false;
                     // loading="lazy": all twelve cards are near the viewport.
                     for (index, card) in page.cards.iter().enumerate() {
@@ -284,6 +287,9 @@ impl HomePage {
                                     && let Some(card) = page.cards.get_mut(index)
                                 {
                                     card.cover = Some(image);
+                                    if crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+                                        println!("NOS_GAMING_POSTER {index}");
+                                    }
                                     cx.notify();
                                 } else {
                                     page.retired.push(image);
@@ -500,6 +506,7 @@ impl HomePage {
     }
 
     fn header(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let nos = crate::in_nos();
         let current = self.category;
         let hot_hovered = self.hot_hovered;
         let categories = CATEGORIES.iter().enumerate().map(|(index, &category)| {
@@ -592,9 +599,18 @@ impl HomePage {
                             },
                         )
                     })
+                    .when(nos, |d| d.flex_wrap().min_w_0().max_w_full())
                     .children(categories)
             })
-            .child(surprise)
+            .when(nos, |d| d.flex_wrap().min_w_0())
+            .map(|d| {
+                if nos {
+                    d.child(div().relative().flex_none()
+                        .children(crate::shell::layout_probe("surprise")).child(surprise))
+                } else {
+                    d.child(surprise)
+                }
+            })
             .into_any_element()
     }
 
@@ -652,6 +668,7 @@ impl HomePage {
         let column_gap = column_gap.unwrap_or(16.);
         let columns = match themed_columns {
             Some(c) => c.count(width - 48., column_gap),
+            None if crate::in_nos() && width < 510.0 => 1,
             None if width >= 1350.0 => 4,
             None if width >= 1000.0 => 3,
             None => 2,

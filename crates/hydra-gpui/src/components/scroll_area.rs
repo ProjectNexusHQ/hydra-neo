@@ -130,7 +130,11 @@ impl ScrollArea {
 
     /// A wheel event over the page. True when the offset moved.
     pub fn wheel(&mut self, event: &ScrollWheelEvent) -> bool {
-        self.scroll.wheel(event, self.max(), Instant::now())
+        let moved = self.scroll.wheel(event, self.max(), Instant::now());
+        if moved && crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+            println!("NOS_GAMING_SCROLL {} {}", self.max(), self.scroll.offset(Instant::now()));
+        }
+        moved
     }
 
     /// A new location starts at the top.

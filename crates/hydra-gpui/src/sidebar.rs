@@ -1,3 +1,4 @@
+// Modified by Project Nexus. NOS provides the shared routes in the window bar.
 //! The sidebar: profile, menu, the filter field and the virtualized game
 //! list (42px rows, overscan 5) with lazily loaded 20px icons.
 
@@ -66,6 +67,7 @@ fn opaque_wash(background: u32, alpha: f32) -> gpui::Rgba {
 }
 
 pub struct Sidebar {
+    library_open: bool,
     shared: Rc<Shared>,
     filters: SidebarFilters,
     loading: bool,
@@ -174,6 +176,7 @@ impl Sidebar {
             vec![
                 cx.subscribe(&filter, |this: &mut Self, state, _: &TextChanged, cx| {
                     this.filter_text = state.read(cx).as_str().to_string();
+                    if crate::in_nos() { this.library_open = true; }
                     this.refilter(cx);
                 }),
             ];
@@ -242,6 +245,7 @@ impl Sidebar {
             skeleton_started: Instant::now(),
             groups: Vec::new(),
             ordered: Vec::new(),
+            library_open: false,
             filter_menu: None,
             filter_motion: menu_surface::Motion::closed(),
             filter_anchor: Rc::new(Cell::new(None)),
@@ -334,7 +338,12 @@ impl Sidebar {
             .get()
             .map(|b| f32::from(b.size.height))
             .unwrap_or_else(|| {
-                f32::from(window.viewport_size().height) - TITLE_BAR_HEIGHT - LIST_TOP
+                if crate::in_nos() {
+                    (f32::from(window.viewport_size().height) - TITLE_BAR_HEIGHT - 16.)
+                        .clamp(80., 380.) - 26.
+                } else {
+                    f32::from(window.viewport_size().height) - TITLE_BAR_HEIGHT - LIST_TOP
+                }
             })
     }
 
@@ -812,7 +821,8 @@ fn icon_toggle(
                 .text_color(base)
                 .group_hover(id, move |s| s.text_color(hover)),
         );
-    crate::components::tooltip::attach(el, id, tip, crate::components::tooltip::Place::Top)
+    use crate::components::tooltip::Place;
+    crate::components::tooltip::attach(el, id, tip, if crate::in_nos() { Place::Bottom } else { Place::Top })
 }
 
 impl gpui::EventEmitter<NavEvent> for Sidebar {}
@@ -832,6 +842,24 @@ impl Render for ResizeDrag {
 }
 
 impl Sidebar {
+    #[cfg(windows)]
+    pub(crate) fn show_tool(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let open = action == "filters" && !self.library_open;
+        self.library_open = open;
+        if self.filter_menu.is_some() {
+            self.toggle_filter_menu(window, cx);
+        }
+        if action == "account" && !crate::app::session(cx).read(cx).signed_in {
+            crate::services::auth::sign_in(cx);
+        } else {
+            self.toggle_menu(action == "account" && !self.menu_open, cx);
+        }
+        if open && let Some(handle) = crate::components::focus::field_handle(self.filter.entity_id()) {
+            handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The shell's route: the game page's row is the active one, and the
     /// Library entry only while on the library.
     pub fn set_active(
@@ -840,6 +868,7 @@ impl Sidebar {
         game: Option<GameRoute>,
         cx: &mut Context<Self>,
     ) {
+        self.library_open = false;
         self.route = route;
         self.on_library = route == RouteName::Library;
         self.selected = game.and_then(|g| {
@@ -864,6 +893,12 @@ impl Render for Sidebar {
 
 impl Sidebar {
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let nos = crate::in_nos();
+        let width = f32::from(window.viewport_size().width);
+        if nos && !self.library_open && !self.menu_alive {
+            return div().into_any_element();
+        }
+        let icon_only = nos && width < 480.;
         let now = Instant::now();
         self.icons.drop_evicted(window);
         // the edge's drag ended: the width is stored (width-committed)
@@ -948,7 +983,7 @@ impl Sidebar {
             self.list_bounds
                 .get()
                 .map(|b| b.size.width)
-                .unwrap_or(px(self.filters.width - 17.0)),
+                .unwrap_or(px(if nos { 320.0f32.min(width - 16.) - 24. } else { self.filters.width - 17.0 })),
         );
         // the toggled row last, over the rows it passes
         if let Some(at) = self.favorite_motion.lead(now).and_then(|key| {
@@ -1007,7 +1042,7 @@ impl Sidebar {
         let running = session
             .running_game
             .clone()
-            .filter(|(title, _)| signed_in && !title.is_empty());
+            .filter(|(title, _)| !nos && signed_in && !title.is_empty());
         // 24px wide, as tall as its own aspect makes it
         let running_icon = running.as_ref().and_then(|(_, url)| {
             (!url.is_empty() && session.running_disc.is_none())
@@ -1056,6 +1091,7 @@ impl Sidebar {
             .px(px(16.))
             .pr(px(17.))
             .py(px(8.))
+            .when(nos, |d| d.p(px(0.)).w(px(if icon_only { 32. } else { 100. })).flex_none())
             .map(|d| {
                 apply::boxed(
                     apply::surface(d, slot::SIDEBAR_PROFILE, 0.),
@@ -1066,6 +1102,7 @@ impl Sidebar {
             .child(
                 div()
                     .id("profile")
+                    .children(shell::layout_probe("profile"))
                     .relative()
                     .rounded(px(4.))
                     .bg(if menu_open { white(0.15) } else { white(0.0) })
@@ -1074,6 +1111,7 @@ impl Sidebar {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .when(nos, |d| d.p(px(4.)).gap(px(6.)).h(px(30.)))
                     .map(|d| apply::surface(d, slot::SIDEBAR_PROFILE_BUTTON, 4.))
                     .map(|d| apply::boxed(d, slot::SIDEBAR_PROFILE_BUTTON, apply::BoxProps::INNER))
                     .transitions(|t| {
@@ -1098,7 +1136,9 @@ impl Sidebar {
                         }),
                     )
                     .on_click(cx.listener(move |this: &mut Sidebar, _, _, cx| {
+                        this.library_open = false;
                         if !crate::app::session(cx).read(cx).signed_in {
+                            cx.notify();
                             crate::services::auth::sign_in(cx);
                             return;
                         }
@@ -1118,7 +1158,7 @@ impl Sidebar {
                             .flex()
                             .child(
                                 div()
-                                    .size(px(35.))
+                                    .size(px(if nos { 22. } else { 35. }))
                                     .flex_none()
                                     .rounded(px(4.))
                                     .border_1()
@@ -1143,7 +1183,7 @@ impl Sidebar {
                                         None => d.child(
                                             svg()
                                                 .path(icon("person"))
-                                                .size(px(21.))
+                                                .size(px(if nos { 15. } else { 21. }))
                                                 .text_color(hex(theme::MUTED)),
                                         ),
                                     }),
@@ -1169,6 +1209,7 @@ impl Sidebar {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .when(icon_only, |d| d.hidden())
                             // div.sidebar-profile__button-information
                             .map(|d| apply::base(d, slot::SIDEBAR_PROFILE_INFO))
                             .child(
@@ -1223,7 +1264,7 @@ impl Sidebar {
                                 .into_any_element(),
                         })
                     })
-                    .when(signed_in, |d| {
+                    .when(signed_in && !icon_only, |d| {
                         d.child(
                             svg()
                                 .path(icon("chevron-down-12"))
@@ -1296,42 +1337,45 @@ impl Sidebar {
             .flex_col()
             .gap(px(4.))
             .pb(px(8.))
-            .child(entry(
-                "home",
-                glyph_el("home", RouteName::Home),
-                tr("sidebar.home"),
-                "/",
-                RouteName::Home,
-                0.0,
-                cx,
-            ))
-            .child(entry(
-                "catalogue",
-                glyph_el("apps", RouteName::Catalogue),
-                tr("sidebar.catalogue"),
-                "/catalogue",
-                RouteName::Catalogue,
-                0.0,
-                cx,
-            ))
-            .child(entry(
-                "library",
-                glyph_el("book", RouteName::Library),
-                tr("sidebar.library"),
-                "/library",
-                RouteName::Library,
-                0.0,
-                cx,
-            ))
-            .child(entry(
-                "downloads",
-                download_glyph,
-                tr("sidebar.downloads"),
-                "/downloads",
-                RouteName::Downloads,
-                flash,
-                cx,
-            ))
+            .when(!crate::in_nos(), |menu| {
+                menu
+                    .child(entry(
+                        "home",
+                        glyph_el("home", RouteName::Home),
+                        tr("sidebar.home"),
+                        "/",
+                        RouteName::Home,
+                        0.0,
+                        cx,
+                    ))
+                    .child(entry(
+                        "catalogue",
+                        glyph_el("apps", RouteName::Catalogue),
+                        tr("sidebar.catalogue"),
+                        "/catalogue",
+                        RouteName::Catalogue,
+                        0.0,
+                        cx,
+                    ))
+                    .child(entry(
+                        "library",
+                        glyph_el("book", RouteName::Library),
+                        tr("sidebar.library"),
+                        "/library",
+                        RouteName::Library,
+                        0.0,
+                        cx,
+                    ))
+                    .child(entry(
+                        "downloads",
+                        download_glyph,
+                        tr("sidebar.downloads"),
+                        "/downloads",
+                        RouteName::Downloads,
+                        flash,
+                        cx,
+                    ))
+            })
             .when(self.leaderboards, |d| {
                 d.child(
                     entry(
@@ -1353,24 +1397,28 @@ impl Sidebar {
                     }),
                 )
             })
-            .child(entry(
-                "settings",
-                glyph_el("gear", RouteName::Settings),
-                tr("sidebar.settings"),
-                "/settings",
-                RouteName::Settings,
-                0.0,
-                cx,
-            ))
+            .when(!crate::in_nos(), |menu| {
+                menu
+                    .child(entry(
+                        "settings",
+                        glyph_el("gear", RouteName::Settings),
+                        tr("sidebar.settings"),
+                        "/settings",
+                        RouteName::Settings,
+                        0.0,
+                        cx,
+                    ))
+            })
             // the Decky plugin (Linux, with ~/homebrew)
             .children(crate::services::decky::sidebar_item(cx));
 
         // a theme's narrow rail (`.sidebar { width: 72px }`): the two buttons
         // on a row over the field, as its `.sidebar__search-row` grid does,
         // and a magnifier for the placeholder
-        let narrow = apply::themed_width(slot::SIDEBAR, self.filters.width) < 150.;
+        let narrow = !nos && apply::themed_width(slot::SIDEBAR, self.filters.width) < 150.;
         let filter_field = div()
             .id("sidebar-filter")
+            .relative().children(shell::layout_probe("filter"))
             .when_some(
                 crate::components::focus::field_handle(self.filter.entity_id()),
                 |d, handle| d.track_focus(&handle),
@@ -1378,8 +1426,12 @@ impl Sidebar {
             .flex_1()
             .min_w_0()
             .when(narrow, |d| d.flex_none().w_full())
-            .h(px(40.))
-            .rounded(px(8.))
+            .h(px(if nos { 28. } else { 40. }))
+            .when(nos, |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.library_open = true;
+                cx.notify();
+            })))
+            .rounded(px(if nos { 6. } else { 8. }))
             .border_1()
             .border_color(theme::border())
             .bg(hex(theme::BACKGROUND))
@@ -1553,7 +1605,7 @@ impl Sidebar {
                 d.child(game_list_skeleton(self.skeleton_started))
             })
             .when(
-                !self.loading && self.rows.is_empty() && self.has_filter,
+                !self.loading && self.rows.is_empty() && (self.has_filter || nos),
                 |d| {
                     d.child(
                         div()
@@ -1580,6 +1632,40 @@ impl Sidebar {
                 ))
             })
             .children(scrollbar);
+
+        if nos {
+            let panel_w = 320.0f32.min(width - 16.);
+            let panel_h = (f32::from(window.viewport_size().height) - 16.)
+                .clamp(80., 380.);
+            let panel = self.library_open.then(|| {
+                let body = div().id("nos-library-panel")
+                    .absolute().right(px(8.)).top(px(8.))
+                    .w(px(panel_w)).h(px(panel_h)).rounded(px(8.))
+                    .border_1().border_color(theme::border()).bg(hex(theme::DARK_BACKGROUND))
+                    .p(px(12.)).flex().flex_col().gap(px(8.)).occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.filter_menu.is_none() {
+                            this.library_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .children(shell::layout_probe("library-panel"))
+                    .child(search_row.flex_none())
+                    .when(self.leaderboards, |d| d.child(menu))
+                    .child(list.mr(px(0.)));
+                crate::overlay::window_layer(window, crate::overlay::priority::MENU - 1, body)
+            });
+            return div().id("nos-library-overlay")
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" && this.library_open && this.filter_menu.is_none() {
+                        this.library_open = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .children(panel).children(profile_menu_layer).children(filter_menu_layer)
+                .into_any_element();
+        }
 
         let (profile_first, profile_last) = if profile_at_end {
             (None, Some(profile))
@@ -1655,7 +1741,7 @@ impl Sidebar {
                             apply::BoxProps::INNER,
                         )
                     })
-                    .child(menu)
+                    .when(!crate::in_nos() || self.leaderboards, |d| d.child(menu))
                     .child(search_row)
                     .child(list),
             )
@@ -1885,7 +1971,12 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let button = self.profile_bounds.get()?;
+        let button = if crate::in_nos() {
+            gpui::Bounds::new(gpui::point((window.viewport_size().width - px(248.)).max(px(8.)), px(2.)),
+                gpui::size(px(240.), px(0.)))
+        } else {
+            self.profile_bounds.get()?
+        };
         let session = crate::app::session(cx).read(cx);
         let (unread, friends, chat, user_id) = (
             session.unread_notifications,
@@ -2023,8 +2114,10 @@ impl Sidebar {
         let top = f32::from(button.origin.y + button.size.height) + menu_surface::GAP;
         // a theme that puts the profile at the sidebar's foot opens the menu
         // upward, at its own width (`bottom: calc(100% + 4px); width: 240px`)
-        let upward = apply::order(slot::SIDEBAR_PROFILE).is_some_and(|o| o > 0);
-        let width = if upward {
+        let upward = !crate::in_nos() && apply::order(slot::SIDEBAR_PROFILE).is_some_and(|o| o > 0);
+        let width = if crate::in_nos() {
+            240.0f32.min(f32::from(window.viewport_size().width) - 16.)
+        } else if upward {
             apply::themed_width(
                 slot::PROFILE_MENU,
                 (f32::from(button.size.width) + 1.0).max(240.0),

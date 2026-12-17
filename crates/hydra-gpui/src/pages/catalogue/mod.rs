@@ -489,6 +489,9 @@ impl CataloguePage {
                 }
                 match response {
                     Ok((edges, count)) => {
+                        if crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+                            println!("NOS_GAMING_CATALOGUE {} {count}", edges.len());
+                        }
                         page.apply_results(edges, count, requested_page, requested_title, mode, cx)
                     }
                     Err(error) => {

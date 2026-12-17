@@ -42,6 +42,26 @@ pub fn animating() {
 
 pub const TITLE_BAR_HEIGHT: f32 = 40.0;
 
+/// Report final layout in isolated NOS preview tests. No user text or game data.
+pub(crate) fn layout_probe(label: &'static str) -> Option<gpui::AnyElement> {
+    if !crate::in_nos() || std::env::var_os("HYDRA_TEST_MODE").is_none() {
+        return None;
+    }
+    Some(gpui::canvas(move |b, window, _| {
+        use std::io::Write;
+        let px = |v: gpui::Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
+        let bounds = [px(b.origin.x), px(b.origin.y), px(b.size.width), px(b.size.height)];
+        thread_local! {
+            static LAST: std::cell::RefCell<std::collections::HashMap<&'static str, [i32; 4]>> =
+                std::cell::RefCell::default();
+        }
+        if LAST.with(|last| last.borrow_mut().insert(label, bounds)) != Some(bounds) {
+            let [x, y, w, h] = bounds;
+            let _ = writeln!(std::io::stdout(), "NOS_GAMING_RECT {label} {x} {y} {w} {h}");
+        }
+    }, |_, _, _, _| {}).absolute().inset_0().into_any_element())
+}
+
 pub struct Shell {
     /// The window's own focus (the document body): the keys reach the
     /// shell's handlers (Tab) while nothing else is focused.
@@ -413,6 +433,38 @@ pub(crate) fn clear_context_game_options(id: gpui::EntityId, cx: &mut gpui::App)
     });
 }
 
+#[cfg(windows)]
+pub fn gaming_scroll(x: i32, y: i32, dy: f32, cx: &mut gpui::App) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    let Some(handle) = cx.try_global::<ShellHandle>() else { return };
+    let window = handle.window;
+    let _ = window.update(cx, |_, window, cx| {
+        let scale = window.scale_factor();
+        window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(x as f32 / scale), px(y as f32 / scale)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+        }), cx);
+    });
+}
+
+#[cfg(windows)]
+pub fn gaming_tool(action: &'static str, cx: &mut gpui::App) {
+    cx.defer(move |cx| {
+        let Some(handle) = cx.try_global::<ShellHandle>() else { return };
+        let (window, shell) = (handle.window, handle.shell.clone());
+        let _ = window.update(cx, |_, window, cx| {
+            if let Some(shell) = shell.upgrade() {
+                shell.update(cx, |s, cx| {
+                    s.sidebar.update(cx, |panel, cx| panel.show_tool(action, window, cx));
+                    s.title_bar.update(cx, |bar, cx| bar.show_search(action == "search", window, cx));
+                });
+            }
+        });
+    });
+}
+
 pub fn send(event: NavEvent, cx: &mut gpui::App) {
     cx.defer(move |cx| {
         let Some(handle) = cx.try_global::<ShellHandle>() else {
@@ -430,6 +482,9 @@ pub fn send(event: NavEvent, cx: &mut gpui::App) {
 impl Shell {
     /// The sidebar's width under a theme's `.sidebar` width limits.
     fn themed_sidebar_width(&self) -> f32 {
+        if crate::in_nos() {
+            return 0.;
+        }
         crate::custom_theme::apply::themed_width(
             crate::custom_theme::slot::SIDEBAR,
             self.sidebar_width,
@@ -662,6 +717,9 @@ impl Shell {
             NavEvent::Back if self.index > 0 => self.index -= 1,
             NavEvent::Forward if self.index + 1 < self.history.len() => self.index += 1,
             _ => return,
+        }
+        if crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+            println!("NOS_GAMING_HISTORY {} {}", self.index, self.history.len());
         }
         self.show(window, cx);
     }
@@ -1245,6 +1303,11 @@ impl Render for Shell {
                 .text_color(theme::hex(theme::MUTED))
                 .child(screen);
         }
+        // Project Nexus preview tests check the actual rendered viewport, not just the HWND.
+        #[cfg(windows)]
+        if crate::in_nos() && std::env::var_os("HYDRA_TEST_MODE").is_some() {
+            crate::nos::report_viewport(window);
+        }
         crate::services::error_screen::arm();
         CONTAINER_WIDTH
             .with(|w| w.set(f32::from(window.viewport_size().width) - self.themed_sidebar_width()));
@@ -1365,18 +1428,24 @@ impl Render for Shell {
             )
             // The title bar and the sidebar are cached views: scrolling the
             // page doesn't rebuild them.
-            .child(
-                self.title_bar
-                    .clone()
-                    .cached(StyleRefinement::default().w_full().h(px(TITLE_BAR_HEIGHT))),
-            )
+            .map(|root| {
+                let title = self.title_bar.clone()
+                    .cached(StyleRefinement::default().w_full().h(px(TITLE_BAR_HEIGHT)));
+                if !crate::in_nos() {
+                    return root.child(title);
+                }
+                // NOS owns the only title bar. Keep the native search and filter
+                // entities mounted for their keyboard handling and deferred menus.
+                root.child(div().absolute().top_0().left_0()
+                    .child(self.sidebar.clone()).child(self.title_bar.clone()))
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .child(
+                    .when(!crate::in_nos(), |row| row.child(
                         div()
                             .w(px(self.themed_sidebar_width()))
                             .h_full()
@@ -1386,7 +1455,7 @@ impl Render for Shell {
                                     .clone()
                                     .cached(StyleRefinement::default().size_full()),
                             ),
-                    )
+                    ))
                     // article.container > section.container__content: a
                     // custom theme's backgrounds behind the page
                     .child(
@@ -1436,6 +1505,7 @@ impl Render for Shell {
                                             )
                                         },
                                     )
+                                    .children(layout_probe("content"))
                                     .child(content)
                                     // a theme's .container__content animation
                                     .map(|d| {

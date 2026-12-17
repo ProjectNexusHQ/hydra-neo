@@ -228,6 +228,16 @@ impl TitleBar {
     }
 
     /// .title-bar__brand is as wide as the sidebar.
+    #[cfg(windows)]
+    pub(crate) fn show_search(&self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if show && !self.search_focus.is_focused(window) {
+            self.search_focus.focus(window, cx);
+        } else if self.search_focus.is_focused(window) {
+            crate::search::on_escape(window, cx);
+        }
+        cx.notify();
+    }
+
     fn sidebar_width(&self) -> f32 {
         crate::custom_theme::apply::themed_width(
             crate::custom_theme::slot::SIDEBAR,
@@ -484,6 +494,9 @@ impl Render for TitleBar {
                 }
             });
         }
+        if crate::in_nos() && !focused {
+            return div().into_any_element();
+        }
         let has_text = !self.search.read(cx).as_str().is_empty();
         let maximized = window.is_maximized();
         let search = self.search.clone();
@@ -491,7 +504,9 @@ impl Render for TitleBar {
         // title and the buttons, except on Hyprland, which draws no title
         let native = crate::services::prefs::native_decorations();
         let mac = cfg!(target_os = "macos");
-        let sidebar_width = self.sidebar_width();
+        let nos = crate::in_nos();
+        let compact = nos && f32::from(window.viewport_size().width) < 680.;
+        let sidebar_width = if nos { 66. } else { self.sidebar_width() };
 
         let nav = div()
             .flex()
@@ -511,7 +526,9 @@ impl Render for TitleBar {
         // column (16px padding + 8px inside a row), the arrows' right edge
         // inset 17px like the profile row's. macOS: the traffic lights'
         // gutter instead of the mark.
-        let left = if !mac {
+        let left = if nos {
+            4.
+        } else if !mac {
             24.
         } else if window.is_fullscreen() {
             0.
@@ -547,7 +564,7 @@ impl Render for TitleBar {
             .items_center()
             .justify_between()
             .pl(px(left))
-            .pr(px(BRAND_RIGHT_INSET))
+            .pr(px(if nos { 4. } else { BRAND_RIGHT_INSET }))
             .child(
                 div()
                     .flex()
@@ -560,10 +577,6 @@ impl Render for TitleBar {
                     // theme hiding or recoloring the title does it to the
                     // mark); a theme's .title-bar::before / h4::before text,
                     // the mark, then the ::after texts (`content: "ALL BLACK"`)
-                    .when(crate::in_nos(), |row| {
-                        row.child(div().text_size(px(13.)).text_color(hex(theme::BRAND_BLUE))
-                            .child("Nexus"))
-                    })
                     .when(mark, |row| {
                         use hydra_theme::PseudoElement::{After, Before};
                         let before = apply::generated(slot::TITLE_BAR_TITLE, Before);
@@ -619,7 +632,7 @@ impl Render for TitleBar {
                                 .children(after),
                         )
                     })
-                    .child(self.update.clone()),
+                    .when(!nos, |d| d.child(self.update.clone())),
             )
             .child(nav);
 
@@ -630,6 +643,7 @@ impl Render for TitleBar {
         };
         let field = div()
             .id("search-field")
+            .relative().children(crate::shell::layout_probe("search"))
             .occlude()
             .w_full()
             .max_w(px(440.))
@@ -763,6 +777,14 @@ impl Render for TitleBar {
                 )
             });
 
+        if nos {
+            let width = (f32::from(window.viewport_size().width) - 24.).clamp(1., 440.);
+            let popup = div().id("nos-search")
+                .absolute().top(px(8.)).right(px(12.)).w(px(width))
+                .occlude().on_mouse_down_out(|_, window, cx| window.blur(cx))
+                .child(field);
+            return crate::overlay::window_layer(window, crate::overlay::priority::MENU - 1, popup);
+        }
         div()
             .id("title-bar")
             .relative()
@@ -790,10 +812,10 @@ impl Render for TitleBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(16.))
+                    .px(px(if nos { 8. } else { 16. }))
                     .child(field),
             )
-            .when(self.signed_in, |bar| {
+            .when(self.signed_in && !compact, |bar| {
                 let route = self.route.clone();
                 bar.child(feedback_button(route))
             })
@@ -801,6 +823,7 @@ impl Render for TitleBar {
             .child(
                 div()
                     .id("title-bar-big-picture")
+                    .relative().children(crate::shell::layout_probe("picture"))
                     .occlude()
                     .flex()
                     .flex_none()
@@ -841,7 +864,7 @@ impl Render for TitleBar {
                             .flex_none()
                             .text_color(hex(theme::MUTED)),
                     )
-                    .child(self.shared.tr("sidebar.big_picture"))
+                    .when(!compact, |d| d.child(self.shared.tr("sidebar.big_picture")))
                     .on_click(|_, _, cx| crate::big_picture::open(cx)),
             )
             .children(
@@ -938,5 +961,6 @@ impl Render for TitleBar {
                 )
             })
             .map(|bar| apply::over(bar, slot::TITLE_BAR, 0.))
+            .into_any_element()
     }
 }
