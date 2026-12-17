@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! The auto-updater's app side: a check at startup and every 50 minutes,
 //! the download when the app can install itself, the "update ready" OS and
 //! local notifications once per run, the restart that installs the update,
@@ -229,6 +230,7 @@ pub fn init(cx: &mut App) {
         changed_at: Instant::now(),
     });
     cx.set_global(UpdateGlobal(entity));
+    if crate::in_nos() { return; }
     if let Ok(state) = std::env::var("HYDRA_DEV_UPDATE_STATE") {
         dev_state(&state, cx);
         return;

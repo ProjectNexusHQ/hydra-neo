@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! `hydralauncher://` links, the protocol registration and the arguments a
 //! second instance hands over.
 
@@ -230,6 +231,7 @@ fn run_game(shop: &str, object_id: &str, cx: &mut App) {
 
 /// An installed build (not `cargo run` from a checkout).
 pub(crate) fn installed() -> bool {
+    if crate::in_nos() { return false; }
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };

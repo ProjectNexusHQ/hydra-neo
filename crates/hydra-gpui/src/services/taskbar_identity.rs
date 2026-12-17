@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 use gpui::{App, Entity, Render, Window, WindowHandle, WindowOptions};
 
 #[cfg(windows)]
@@ -22,7 +23,7 @@ pub(crate) fn open_window<V: Render + 'static>(
 
     cx.open_window(options, move |window, cx| {
         #[cfg(windows)]
-        if taskbar_window {
+        if taskbar_window && !crate::in_nos() {
             windows_impl::configure(window);
         }
 

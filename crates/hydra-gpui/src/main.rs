@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! Hydra Launcher, drawn with GPUI CE.
 //!
 //!   hydra [--size 1600x1000] [--locale pt-BR] [--game steam:1091500]
@@ -63,6 +64,13 @@ mod startup;
 mod theme;
 mod titlebar;
 mod ui_thread;
+#[cfg(windows)]
+mod nos;
+
+pub(crate) fn in_nos() -> bool {
+    cfg!(windows) && std::env::var_os("NOS_GAMING_HOST").is_some()
+}
+
 mod update_callout;
 mod update_indicator;
 mod whats_new;
@@ -218,7 +226,12 @@ fn main() {
     services::mem_stats::enable_counting();
     let started = Instant::now();
     #[cfg(windows)]
-    attach_console();
+    if in_nos() {
+        if nos::host().is_none() || std::env::var_os("HYDRA_USER_DATA").is_none()
+            || std::env::var_os("HYDRA_ELECTRON_USER_DATA").is_none() { return; }
+    } else {
+        attach_console();
+    }
     hydra_launch::remember_startup_environment();
     hydra_launch::remove_appimage_library_path();
     let args = parse_args();
@@ -254,19 +267,19 @@ fn main() {
     // <userData>/logs, before anything else logs
     hydra_core::logger::init(&user_data.join(hydra_core::logger::logs_dir_name()));
     // a new build that keeps dying puts the old one back and hands over to it
-    if services::app_update::on_start(&user_data) {
+    if !in_nos() && services::app_update::on_start(&user_data) {
         log::logger().flush();
         std::process::exit(0);
     }
     // an update the last run never got to install goes in before anything
     // else, and the new build takes over this start
-    if services::app_update::install_on_start(&raw_args) {
+    if !in_nos() && services::app_update::install_on_start(&raw_args) {
         log::logger().flush();
         std::process::exit(0);
     }
     services::package_probe::log();
     #[cfg(windows)]
-    std::thread::spawn(services::auth_window::remove_old_profile);
+    if !in_nos() { std::thread::spawn(services::auth_window::remove_old_profile); }
     if let Err(e) = startup::check_gpu() {
         startup::fatal(&e);
         return;
@@ -344,7 +357,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             #[cfg(windows)]
-            services::taskbar_identity::initialize(cx);
+            if !in_nos() { services::taskbar_identity::initialize(cx); }
 
             // Grayscale antialiasing: ClearType's subpixel colors read as
             // colored fringes on the dark theme.
@@ -477,7 +490,7 @@ fn main() {
             };
             // the tray, then --hidden (auto-launch) and cold-start "run"
             // links stay in the tray when there is one to come back from
-            services::tray::init();
+            if !in_nos() { services::tray::init(); }
             let start_hidden = services::tray::available()
                 && (args.hidden
                     || services::deeplink::is_background(
@@ -503,7 +516,7 @@ fn main() {
             // Big Picture to close (--hidden opens neither; the
             // HYDRA_BP_SIZE test window opens hidden too)
             big_picture::dev::set_hidden(args.hidden);
-            let launch_big_picture = big_picture::launches_at_startup(&args)
+            let launch_big_picture = !in_nos() && big_picture::launches_at_startup(&args)
                 && (!start_hidden || big_picture::dev::hidden());
             let start_hidden = start_hidden || launch_big_picture;
             let force_big_picture = args.big_picture;
@@ -528,6 +541,11 @@ fn main() {
                 options.window_decorations = services::prefs::window_decorations();
                 options.app_id = Some(services::taskbar_identity::APP_ID.into());
             }
+            if in_nos() {
+                options.show = false;
+                options.focus = false;
+                options.window_min_size = Some(size(px(320.), px(240.)));
+            }
             let shown_at_open = options.show;
             let shared = shared.clone();
             let start_link = args.link.clone();
@@ -536,7 +554,7 @@ fn main() {
                 app::core().scale.set(window.scale_factor());
                 theme::note_renderer(window, cx);
                 // closing the main window: to the tray, or quit
-                window.on_window_should_close(cx, services::main_window::on_close);
+                if !in_nos() { window.on_window_should_close(cx, services::main_window::on_close); }
                 services::analytics::watch_main(window, cx);
                 cx.new(|cx| shell::Shell::new(shared, args, lib_rx, window, cx))
             });
@@ -545,7 +563,14 @@ fn main() {
                 cx.quit();
                 return;
             }
-            if shown_at_open {
+            #[cfg(windows)]
+            if in_nos() && !window.as_ref().is_ok_and(|handle| {
+                handle.update(cx, |_, window, _| nos::connect(window)).unwrap_or(false)
+            }) {
+                cx.quit();
+                return;
+            }
+            if shown_at_open || in_nos() {
                 services::main_window::mark_shown();
             } else {
                 services::main_window::mark_in_tray();
@@ -556,7 +581,7 @@ fn main() {
                 }
             })
             .detach();
-            if !start_hidden {
+            if !start_hidden && !in_nos() {
                 cx.activate(true);
             }
             if launch_big_picture {
@@ -565,9 +590,9 @@ fn main() {
             if main_test.is_some() {
                 big_picture::dev::run_main_script(cx);
             }
-            services::deeplink::register_protocol();
-            services::notify::register_identity();
-            services::autolaunch::sync();
+            if !in_nos() { services::deeplink::register_protocol(); }
+            if !in_nos() { services::notify::register_identity(); }
+            if !in_nos() { services::autolaunch::sync(); }
             // before quitting: save the social windows' session (the windows
             // still exist here)
             cx.on_app_quit(|cx| {
@@ -584,7 +609,7 @@ fn main() {
                 // the social windows come back once the main window is up
                 // (not with --big-picture)
                 if !force_big_picture {
-                    services::social::restore(cx);
+                    if !in_nos() { services::social::restore(cx); }
                 }
                 // before the library's sync, which stops when the account Epic
                 // reads here changes while it runs
@@ -596,13 +621,13 @@ fn main() {
                 // the Steam library watch (installs and uninstalls Steam makes)
                 services::steam_install_watch::watch_libraries();
                 // the screenshots (the hotkey, captures, uploads)
-                screenshots::init();
-                game_overlay::start(cx);
+                if !in_nos() { screenshots::init(); }
+                if !in_nos() { game_overlay::start(cx); }
                 // the newest release's notes, once per release
-                whats_new::schedule(cx);
-                recap_takeover::schedule(cx);
+                if !in_nos() { whats_new::schedule(cx); }
+                if !in_nos() { recap_takeover::schedule(cx); }
                 // the Electron app, uninstalled once this one runs (Windows)
-                services::electron_cleanup::start();
+                if !in_nos() { services::electron_cleanup::start(); }
             };
             match &window {
                 // a next-frame callback runs as a frame starts: the second one

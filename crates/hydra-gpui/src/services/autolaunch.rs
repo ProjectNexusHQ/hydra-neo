@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! Run at startup: a login item per OS.
 //!
 //! - Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value
@@ -25,6 +26,7 @@ const STARTUP_APPROVED_KEY: &str =
 
 /// An installed build, not `cargo run`.
 fn packaged() -> bool {
+    if crate::in_nos() { return false; }
     if std::env::var_os("HYDRA_TEST_AUTO_LAUNCH").is_some() {
         return true;
     }

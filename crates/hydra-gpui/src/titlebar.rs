@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! The 40px title bar: the Hydra mark and the navigation arrows over the
 //! sidebar, the library search, and the Windows caption buttons (hit-tested
 //! by Windows itself, so snap layouts work).
@@ -519,7 +520,7 @@ impl Render for TitleBar {
         };
         // the update indicator gets what the mark and the arrows leave, less
         // 8px so it never touches the arrows
-        let mark = !mac && (!native || crate::services::prefs::hyprland());
+        let mark = !crate::in_nos() && !mac && (!native || crate::services::prefs::hyprland());
         // `h4 { font-size: 0 }`: the theme hides the title, so the mark
         // leaves its width to the update indicator
         let title_hidden = apply::font_size(slot::TITLE_BAR_TITLE) == Some(0.0);
@@ -559,6 +560,10 @@ impl Render for TitleBar {
                     // theme hiding or recoloring the title does it to the
                     // mark); a theme's .title-bar::before / h4::before text,
                     // the mark, then the ::after texts (`content: "ALL BLACK"`)
+                    .when(crate::in_nos(), |row| {
+                        row.child(div().text_size(px(13.)).text_color(hex(theme::BRAND_BLUE))
+                            .child("Nexus"))
+                    })
                     .when(mark, |row| {
                         use hydra_theme::PseudoElement::{After, Before};
                         let before = apply::generated(slot::TITLE_BAR_TITLE, Before);
@@ -768,7 +773,7 @@ impl Render for TitleBar {
             .items_center()
             .bg(hex(theme::DARK_BACKGROUND))
             .map(|d| apply::surface(d, slot::TITLE_BAR, 0.))
-            .map(drag_area)
+            .when(!crate::in_nos(), drag_area)
             // header.title-bar::before / ::after: the bar's first and last
             // flex items, around the brand, the search and the buttons
             .children(
@@ -877,7 +882,7 @@ impl Render for TitleBar {
                         )),
                 )
             })
-            .when(!native && cfg!(windows), |bar| {
+            .when(!crate::in_nos() && !native && cfg!(windows), |bar| {
                 bar.child(
                     div()
                         .flex()

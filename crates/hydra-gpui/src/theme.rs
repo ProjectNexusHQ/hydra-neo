@@ -1,3 +1,4 @@
+// Modified by Project Nexus for the integrated NOS Gaming workspace.
 //! Design tokens, and the CSS timing functions the transitions use.
 
 use std::time::Instant;
@@ -16,7 +17,7 @@ pub const FONT: &str = "Noto Sans";
 pub fn root_font<E: gpui::Styled>(mut el: E) -> E {
     let family = OVERRIDES
         .with(|o| o.borrow().font.clone())
-        .unwrap_or_else(|| FONT.into());
+        .unwrap_or_else(|| if crate::in_nos() { "Segoe UI".into() } else { FONT.into() });
     let style = el.text_style();
     style.font_family = Some(family);
     style.font_fallbacks = Some(gpui::FontFallbacks::from_fonts(
@@ -51,6 +52,8 @@ pub fn hex(rgb: u32) -> Rgba {
     {
         return body;
     }
+    #[cfg(windows)]
+    if crate::in_nos() { return gpui::rgb(crate::nos::token(rgb)); }
     gpui::rgb(rgb)
 }
 
@@ -124,6 +127,8 @@ pub const DISABLED_OPACITY: f32 = 0.5;
 pub const ACTIVE_OPACITY: f32 = 0.7;
 
 pub fn border() -> Rgba {
+    #[cfg(windows)]
+    if crate::in_nos() { return hex(0x2b2b2b); }
     white(0.08)
 }
 

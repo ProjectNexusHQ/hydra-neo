@@ -38,11 +38,13 @@ param(
   [string]$OutDir = "",
   [string]$TargetDir = "",
   [switch]$SkipBuild,
+  [switch]$NosGaming,
   [switch]$SkipAchievementHook32,
   [switch]$DebugBuild,
   [switch]$SkipLegendary,
   [string]$LicensesHtml = ""
 )
+if ($NosGaming -and !$SkipBuild) { throw "Pass -SkipBuild and a verified NOS gaming engine" }
 $profileDir = if ($DebugBuild) { "debug" } else { "release" }
 $ErrorActionPreference = "Stop"
 
@@ -135,6 +137,8 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $app | Out-Null
 
 Copy-Item $exe (Join-Path $app "Hydra Neo.exe")
+# Project Nexus. The embedded build never installs game overlay components.
+if (!$NosGaming) {
 $overlayHook = Join-Path $TargetDir "$profileDir\hydra_overlay_hook.dll"
 if (-not (Test-Path $overlayHook)) { throw "no overlay hook at $overlayHook" }
 Copy-Item $overlayHook $app
@@ -147,6 +151,7 @@ Copy-Item $achievementHook $app
 $achievementHook32 = Join-Path $TargetDir "i686-pc-windows-msvc\$profileDir\hydra_achievement_hook.dll"
 if (-not (Test-Path $achievementHook32)) { throw "no 32-bit achievement hook at $achievementHook32" }
 Copy-Item $achievementHook32 (Join-Path $app "hydra_achievement_hook32.dll")
+}
 Copy-Item (Join-Path $repo "crates\hydra-torrent\bridge\prebuilt\x64-windows-static\bin\hydra_torrent_bridge.dll") $app
 # FFmpeg, dav1d and what they link (vcpkg's runtime DLLs) are copied below,
 # with their licenses
@@ -155,7 +160,12 @@ Copy-Item (Join-Path $repo "crates\hydra-torrent\bridge\prebuilt\x64-windows-sta
 # wouldn't start: "MSVCP140.dll was not found"). From the newest Visual
 # Studio, not System32: C++ built with a newer toolset than its runtime can crash.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs -and $NosGaming) {
+  $vs = & $vswhere -all -prerelease -products '*' -property installationPath |
+    Where-Object { Test-Path "$_\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll" } |
+    Select-Object -First 1
+}
 if (-not $vs) { throw "no Visual Studio with the C++ x64 tools (vswhere)" }
 $redistVersion = (Get-Content -Raw (Join-Path $vs "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt")).Trim()
 $crt = Get-ChildItem -Directory (Join-Path $vs "VC\Redist\MSVC\$redistVersion\x64") -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
