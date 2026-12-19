@@ -68,6 +68,7 @@ fn place(child: isize, bounds: Option<[i32; 4]>) {
                     crate::ui_thread::invoke(|cx| cx.quit());
                 }
             } else {
+                gestures::release_focus(hwnd.0);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
@@ -118,8 +119,13 @@ fn command(child: isize, value: serde_json::Value, cx: &mut gpui::App) {
             if dy != 0 { crate::shell::gaming_scroll(x, y, dy as f32, cx); }
         }
         Some("tool") => match value["action"].as_str() {
-            Some("search") => crate::shell::gaming_tool("search", cx),
-            Some("filters") => crate::shell::gaming_tool("filters", cx),
+            Some(action @ ("search" | "filters")) => {
+                // The title bar is in Electron. GPUI's field focus alone does
+                // not transfer the Windows keyboard target to our child.
+                let tool = if action == "search" { "search" } else { "filters" };
+                crate::shell::gaming_tool(tool, cx);
+                crate::ui_thread::defer(move || gestures::focus_for_input(child as _));
+            }
             Some("account") => crate::shell::gaming_tool("account", cx),
             Some("big-picture") => crate::big_picture::open(cx),
             Some("back") => crate::shell::send(crate::nav::NavEvent::Back, cx),

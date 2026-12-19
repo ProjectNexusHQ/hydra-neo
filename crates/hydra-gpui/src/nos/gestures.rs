@@ -8,7 +8,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::ScreenToClient,
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::Touch::*,
+        Input::{KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus}, Touch::*},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -73,10 +73,33 @@ pub(super) fn wheel(dx: f32, dy: f32) {
     });
 }
 
+// The native pane is a child of a window in another process. Only a
+// deliberate interaction in the active NOS window should claim its keyboard.
+pub(super) fn focus_for_input(hwnd: HWND) {
+    let Some(parent) = super::host() else { return };
+    unsafe {
+        if GetParent(hwnd) == parent.0 && GetActiveWindow() == parent.0
+            && IsWindowVisible(hwnd) != 0 && GetFocus() != hwnd
+        {
+            SetFocus(hwnd);
+        }
+    }
+}
+
+pub(super) fn release_focus(hwnd: HWND) {
+    let Some(parent) = super::host() else { return };
+    unsafe {
+        if GetParent(hwnd) == parent.0 && GetActiveWindow() == parent.0 && GetFocus() == hwnd {
+            SetFocus(parent.0);
+        }
+    }
+}
+
 unsafe extern "system" fn procedure(
     hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
 ) -> LRESULT {
     match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => focus_for_input(hwnd),
         WM_GESTURE => {
             let handle = lp as HGESTUREINFO;
             let mut info = GESTUREINFO { cbSize: size_of::<GESTUREINFO>() as u32, ..Default::default() };
