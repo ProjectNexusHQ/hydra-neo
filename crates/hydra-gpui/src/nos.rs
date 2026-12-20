@@ -184,3 +184,31 @@ pub fn connect(window: &gpui::Window) -> bool {
     });
     true
 }
+
+// NOS creates the engine with windowsHide. The first ShowWindow can inherit
+// SW_HIDE, even when GPUI considers this top-level dialog already shown.
+pub fn present_sign_in(window: &gpui::Window) {
+    let Some(owner) = host().map(|hwnd| hwnd.0 as isize) else { return };
+    let Some(RawWindowHandle::Win32(handle)) =
+        HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) else { return };
+    let raw = handle.hwnd.get();
+    crate::ui_thread::defer(move || {
+        let hwnd = HWND(raw as _);
+        let mut process = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process != std::process::id() || host().map(|hwnd| hwnd.0 as isize) != Some(owner)
+                || GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD.0 as isize != 0 {
+                return;
+            }
+            // Keep authentication above its own host without making it globally topmost.
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0,
+                SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    });
+}

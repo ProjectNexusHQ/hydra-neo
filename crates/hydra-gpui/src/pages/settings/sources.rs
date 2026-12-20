@@ -28,6 +28,8 @@ pub struct AddSource {
     field: Entity<EditableTextState>,
     error: Option<SharedString>,
     busy: bool,
+    bulk: bool,
+    results: Vec<String>,
     _sub: gpui::Subscription,
 }
 
@@ -72,6 +74,24 @@ fn valid_url(url: &str) -> bool {
         "http" | "https" | "ftp"
     ) && host.contains('.')
         && !url.contains(' ')
+}
+
+fn batch_entries(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect()
+}
+
+fn source_key(input: &str) -> Option<String> {
+    if input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(input).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host()
+        || !url.username().is_empty() || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url.to_string())
 }
 
 impl SettingsPage {
@@ -230,6 +250,7 @@ impl SettingsPage {
         let sub = cx.subscribe(&field, |page: &mut SettingsPage, _, _: &TextChanged, cx| {
             if let Some(a) = page.add_source.as_mut() {
                 a.error = None;
+                a.results.clear();
             }
             cx.notify();
         });
@@ -238,13 +259,15 @@ impl SettingsPage {
             field,
             error: None,
             busy: false,
+            bulk: false,
+            results: Vec::new(),
             _sub: sub,
         });
         cx.notify();
     }
 
     fn close_add_source(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = self.add_source.as_mut() {
+        if let Some(a) = self.add_source.as_mut().filter(|a| !a.busy) {
             a.anim.close();
         }
         cx.notify();
@@ -263,69 +286,89 @@ impl SettingsPage {
             cx.notify();
             return;
         }
-        if !valid_url(&url) {
+        let bulk = a.bulk;
+        if !bulk && !valid_url(&url) {
             a.error = Some(tr("settings.must_be_valid_url"));
             cx.notify();
             return;
         }
+        if bulk && batch_entries(&url).len() > 100 {
+            a.error = Some("Add up to 100 source addresses at a time.".into());
+            cx.notify();
+            return;
+        }
         a.busy = true;
+        a.results.clear();
         let (db, api) = (app::db(), app::api());
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "sources-add",
             move || {
                 let stored: Vec<Value> = db.values(keys::DOWNLOAD_SOURCES).unwrap_or_default();
-                if stored
-                    .iter()
-                    .any(|s| s.get("url").and_then(Value::as_str) == Some(url.as_str()))
-                {
-                    return Err(true);
-                }
-                match api.post(
-                    "/download-sources",
-                    &json!({ "url": url }),
-                    Options::public(),
-                ) {
-                    Ok(source) => {
-                        if subscribed
-                            && let Err(error) = api.post(
-                                "/profile/download-sources",
-                                &json!({ "urls": [url] }),
-                                Options::default(),
-                            )
+                let mut known: std::collections::HashSet<_> = stored.iter()
+                    .filter_map(|v| v.get("url")?.as_str())
+                    .map(|s| source_key(s).unwrap_or_else(|| s.to_owned())).collect();
+                let mut ids: std::collections::HashSet<_> = stored.iter().map(id_of).collect();
+                let mut seen = std::collections::HashSet::new();
+                let mut results = Vec::new();
+                let mut added = 0;
+                let entries = if bulk { batch_entries(&url) } else { vec![url.as_str()] };
+                for (index, link) in entries.into_iter().enumerate() {
+                    let mut add = || {
+                        let key = match source_key(link) {
+                            Some(key) => key,
+                            None if !bulk => link.to_owned(),
+                            None => return "Invalid URL",
+                        };
+                        if !seen.insert(key.clone()) || known.contains(&key) {
+                            return "Duplicate";
+                        }
+                        let Ok(mut source) = api.post(
+                            "/download-sources", &json!({ "url": link }), Options::public(),
+                        ) else { return "Could not fetch source" };
+                        let id = id_of(&source);
+                        if id.is_empty() || id == "null" { return "Invalid source"; }
+                        if ids.contains(&id) { return "Duplicate"; }
+                        let Some(map) = source.as_object_mut() else { return "Invalid source" };
+                        map.insert("isRemote".into(), json!(true));
+                        map.insert("createdAt".into(), json!(hydra_core::library_actions::now_iso()));
+                        if db.put_in(keys::DOWNLOAD_SOURCES, &id, &source).is_err() {
+                            return "Could not save source";
+                        }
+                        added += 1;
+                        known.insert(key);
+                        ids.insert(id);
+                        if subscribed && api.post("/profile/download-sources",
+                            &json!({ "urls": [link] }), Options::default()).is_err()
                         {
-                            log::error!("Failed to add download source to profile: {error}");
+                            return "Added locally. Profile sync failed";
                         }
-                        let mut stored = source.clone();
-                        if let Some(map) = stored.as_object_mut() {
-                            map.insert("isRemote".into(), json!(true));
-                            map.insert(
-                                "createdAt".into(),
-                                json!(hydra_core::library_actions::now_iso()),
-                            );
-                        }
-                        let _ = db.put_in(keys::DOWNLOAD_SOURCES, &id_of(&source), &stored);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        log::error!("Failed to add download source: {error}");
-                        Err(false)
-                    }
+                        "Added"
+                    };
+                    let status = add();
+                    results.push(if bulk {
+                        format!("{}  ·  {status}", index + 1)
+                    } else {
+                        status.to_string()
+                    });
                 }
+                (added, results)
             },
-            move |result, cx| {
+            move |(added, results), cx| {
                 let _ = weak.update(cx, |page, cx| {
                     if let Some(a) = page.add_source.as_mut() {
                         a.busy = false;
-                        match result {
-                            Ok(()) => a.anim.close(),
-                            Err(exists) => {
-                                a.error = Some(tr(if exists {
-                                    "settings.download_source_already_exists"
-                                } else {
-                                    "settings.failed_add_download_source"
-                                }))
-                            }
+                        if bulk {
+                            a.results.push(format!("Added {added} of {} sources", results.len()));
+                            a.results.extend(results);
+                        } else if added == 1 {
+                            a.anim.close();
+                        } else {
+                            a.error = Some(tr(if results.first().is_some_and(|s| s == "Duplicate") {
+                                "settings.download_source_already_exists"
+                            } else {
+                                "settings.failed_add_download_source"
+                            }));
                         }
                     }
                     page.refresh_sources(cx);
@@ -353,17 +396,23 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .text_color(hex(theme::BODY))
-                    .child(tr("settings.download_source_url")),
-            )
-            .child(text_field(
-                "add-source-url",
-                &a.field,
-                tr("settings.insert_valid_json_url"),
-                FieldTheme::Primary,
-            ))
+            .when(a.bulk, |el| {
+                el.child(div().w_full().h(px(128.)).overflow_hidden().p(px(10.))
+                    .rounded(px(8.)).border_1().border_color(white(0.25))
+                    .child(gpui_elements::editable_text::text_area("bulk-source-urls")
+                        .state(a.field.downgrade()).accepts_input(!a.busy)
+                        .placeholder("Paste source URLs here, one per line")
+                        .placeholder_color(white(0.5)).size_full().line_height(px(21.))))
+                    .when(!a.results.is_empty(), |el| el.child(
+                        div().id("bulk-source-results").max_h(px(120.)).overflow_y_scroll()
+                            .children(a.results.iter().map(|line| div().child(line.clone())))
+                    ))
+            })
+            .when(!a.bulk, |el| {
+                el.child(div().text_color(hex(theme::BODY)).child(tr("settings.download_source_url")))
+                    .child(text_field("add-source-url", &a.field,
+                        tr("settings.insert_valid_json_url"), FieldTheme::Primary))
+            })
             .children(a.error.clone().map(|e| {
                 div()
                     .text_size(px(theme::SMALL_SIZE))
@@ -378,7 +427,8 @@ impl SettingsPage {
                     .gap(px(8.))
                     .child(
                         button("add-source-cancel", ButtonTheme::Outline)
-                            .label(tr("settings.cancel"))
+                            .disabled(a.busy)
+                            .label(if a.results.is_empty() { tr("settings.cancel") } else { "Done".into() })
                             .on_click(cx.listener(|page: &mut SettingsPage, _, _, cx| {
                                 page.close_add_source(cx)
                             })),
@@ -388,6 +438,8 @@ impl SettingsPage {
                             .disabled(a.busy)
                             .label(if a.busy {
                                 tr("settings.adding")
+                            } else if a.bulk {
+                                "Add sources".into()
                             } else {
                                 tr("settings.add_download_source")
                             })
@@ -404,8 +456,10 @@ impl SettingsPage {
             modal_frame(
                 "add-source",
                 ModalSpec {
-                    title: tr("settings.add_download_source"),
-                    description: Some(tr("settings.add_download_source_description")),
+                    title: if a.bulk { "Bulk add sources".into() } else { tr("settings.add_download_source") },
+                    description: Some(if a.bulk {
+                        "Paste up to 100 direct JSON links, one per line. Hydra checks each link and skips duplicates.".into()
+                    } else { tr("settings.add_download_source_description") }),
                     large: false,
                     no_padding: false,
                     count: None,
@@ -622,7 +676,7 @@ impl SettingsPage {
             .child(div().text_color(hex(theme::BODY)).child(tr("settings.download_sources_description")))
             .child(
                 div()
-                    .flex()
+                    .flex().flex_wrap()
                     .gap(px(8.))
                     .child(
                         button("sources-sync", ButtonTheme::Outline)
@@ -657,6 +711,17 @@ impl SettingsPage {
                             })),
                     )
                     .child(
+                        button("sources-bulk-add", ButtonTheme::Outline)
+                            .disabled(busy)
+                            .label("Bulk add sources")
+                            .on_click(cx.listener(|page: &mut SettingsPage, _, _, cx| {
+                                page.open_add_source("", cx);
+                                if let Some(a) = page.add_source.as_mut() {
+                                    a.bulk = true;
+                                }
+                            })),
+                    )
+                    .child(
                         button("sources-add", ButtonTheme::Outline)
                             .disabled(busy)
                             .glyph("plus-circle", 16.)
@@ -668,5 +733,19 @@ impl SettingsPage {
             )
             .children(cards)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    #[test]
+    fn source_batch_handles_pasted_lines_and_duplicates() {
+        assert_eq!(batch_entries(" a \r\n \r\n b "), vec!["a", "b"]);
+        assert_eq!(source_key("https://EXAMPLE.com:443/a.json#x"), source_key("https://example.com/a.json"));
+        assert_ne!(source_key("https://example.com/a?x=1"), source_key("https://example.com/a?x=2"));
+        for invalid in ["file:///test", "https://name:pw@example.org", "bad link", "ftp://example.org"] {
+            assert!(source_key(invalid).is_none());
+        }
     }
 }

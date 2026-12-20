@@ -101,9 +101,19 @@ pub fn open(page: Page, cx: &mut App) {
         let open_window = OPEN.with(|o| o.borrow().as_ref().map(|open| (open.window, open.shown)));
         if let Some((window, shown)) = open_window {
             if shown {
-                let _ = window.update(cx, |_, window, _| window.activate());
+                if window.update(cx, |_, window, _| {
+                    window.set_visible(true);
+                    window.activate();
+                    #[cfg(windows)]
+                    crate::nos::present_sign_in(window);
+                }).is_ok() {
+                    return;
+                }
+                drop(take_open_if(window));
+            } else {
+                reveal_if(cx, window);
+                return;
             }
-            return;
         }
     }
     let language = app::i18n().language().to_string();
@@ -307,6 +317,8 @@ fn reveal_if(cx: &mut App, only: AnyWindowHandle) {
         let _ = window.update(cx, |_, window, _| {
             window.set_visible(true);
             window.activate();
+            #[cfg(windows)]
+            crate::nos::present_sign_in(window);
         });
     }
 }
